@@ -1,0 +1,8 @@
+global:
+  scrape_timeout: 10s
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: "alloy"
+    static_configs:
+      - targets: ["grafana_alloy:12345"] # configure prometheus to scrape from alloy metrics. Alloy exposes metrics on port 12345

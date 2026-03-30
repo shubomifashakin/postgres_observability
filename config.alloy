@@ -1,0 +1,113 @@
+logging {
+  level  = "info" // set the log level to info
+  format = "logfmt" // set the log format to logfmt
+}
+
+local.file "postgres_db_url" {
+  filename = "/var/secrets/postgres_db_url.txt" // path to the file containing the postgres db url
+
+  is_secret = true // rather than hardcoding our PostgreSQL connection string, we load it from a file marked as a secret.
+  // this keeps sensitive credentials out of our config file and follows security best practices.
+}
+
+discovery.docker "postgres_db" {
+  host = "unix:///var/run/docker.sock" // path to the docker socket
+  filter {
+    name   = "name"
+    values = ["postgres_db"] // name of the container we want to monitor, should match the container name in docker-compose.yml
+  }
+}
+
+loki.source.docker "postgres_db" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.docker.postgres_db.targets
+  labels = {
+    service_name = "postgres_db", // sets a label for the service name
+  }
+  relabel_rules = loki.relabel.postgres_db.rules
+  forward_to    = [loki.process.transform_postgres_db.receiver] // forward to the transform processor
+}
+
+loki.relabel "postgres_db" {
+  forward_to = [loki.process.transform_postgres_db.receiver]
+
+  rule {
+    source_labels = ["__meta_docker_container_name"] // extract the container name
+    target_label  = "container" // this essentially converts the label "__meta_docker_container_name" to "container"
+  }
+}
+
+loki.process "transform_postgres_db" {
+  forward_to = [loki.write.send_to_loki.receiver] // forward to the loki writer
+
+  stage.regex {
+    expression       = `(?i)\[?\d+\]?\s+(?P<level>LOG|INFO|WARNING|ERROR|FATAL|PANIC|DEBUG):` // extract the log level from the log line into a field called level
+    labels_from_groups = true // make the level field available as a label
+  }
+
+  stage.template {
+    source   = "level"
+    template = "{{ ToLower .Value }}" // convert the log level to lowercase, so we have consistent log levels across all applications
+  }
+
+  stage.labels {
+    values = {
+      level = "", // make the level field available as a label, just in case
+    }
+  }
+}
+
+
+loki.write "send_to_loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"  // ship the processed logs to loki
+
+    batch_wait = "1s"
+
+    batch_size = "1MiB"
+  }
+}
+
+prometheus.exporter.postgres "postgres_db" {
+  data_source_names = [local.file.postgres_db_url.content]
+
+// this is the list of collectors that we want to enable for our postgres database
+   enabled_collectors = [
+    "database",
+    "locks",
+    "stat_bgwriter",
+    "stat_checkpointer",
+    "stat_database",
+    "stat_progress_vacuum",
+    "stat_user_tables",
+    "stat_statements", // this collector provides query execution statistics, basically what we care about
+    "stat_activity_autovacuum",
+    "long_running_transactions",
+    "statio_user_tables",
+    "statio_user_indexes",
+    "database_wraparound",
+    "postmaster",
+  ]
+}
+
+prometheus.scrape "postgres_db" {
+  targets    = prometheus.exporter.postgres.postgres_db.targets
+
+  forward_to = [prometheus.remote_write.send_to_prometheus.receiver]
+
+  job_name   = "postgres_db_metrics"
+
+  scrape_interval = "15s"
+
+  scrape_timeout = "10s"
+
+  honor_timestamps = true
+}
+
+prometheus.remote_write "send_to_prometheus" {
+   endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+
+    remote_timeout = "20s"
+  }
+}

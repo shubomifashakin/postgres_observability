@@ -1,0 +1,116 @@
+services:
+  postgres:
+    container_name: postgres_db
+    image: postgres:18.1
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./postgres.conf:/etc/postgresql/postgresql.conf
+      - ./init-exporter.sh:/docker-entrypoint-initdb.d/init-exporter.sh
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_EXPORTER_PASSWORD=${POSTGRES_EXPORTER_PASSWORD}
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    healthcheck:
+      test:
+        ["CMD", "pg_isready", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_DB}"]
+      interval: 30s
+      timeout: 25s
+      retries: 5
+      start_period: 30s
+
+  grafana-alloy:
+    image: grafana/alloy:v1.11.3
+    container_name: grafana_alloy
+    hostname: ${HOSTNAME}
+    ports:
+      - "12345:12345"
+    group_add:
+      - "988"
+    command: >
+      run 
+      --server.http.listen-addr=0.0.0.0:12345 
+      --storage.path=/var/lib/alloy/data 
+      /etc/alloy/config.alloy
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "./config.alloy:/etc/alloy/config.alloy:ro"
+      - "./secrets/postgres_db_url.txt:/var/secrets/postgres_db_url.txt:ro"
+    cap_add:
+      - SYS_TIME
+    mem_limit: 512m
+    depends_on:
+      loki:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+  loki:
+    image: grafana/loki:3.5.11
+    container_name: loki
+    volumes:
+      - loki_data:/loki
+      - "./loki.yml:/etc/loki/config.yml:ro"
+    command: -config.file=/etc/loki/config.yml
+    mem_limit: 512m
+    healthcheck:
+      test:
+        ["CMD-SHELL", "wget -q --spider http://localhost:3100/ready || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  prometheus:
+    image: prom/prometheus:v3.9.1
+    container_name: prometheus
+    volumes:
+      - prometheus_data:/prometheus
+      - "./prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=14d"
+      - "--web.enable-remote-write-receiver"
+    mem_limit: 512m
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q --spider http://localhost:9090/-/healthy || exit 1",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  grafana:
+    image: grafana/grafana:11.6
+    container_name: grafana
+    volumes:
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL}
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+
+    mem_limit: 512m
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q --spider http://localhost:3000/api/health || exit 1",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  loki_data:
+  prometheus_data:
+  grafana_data:
+  postgres_data:
